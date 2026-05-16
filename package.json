@@ -1,0 +1,25 @@
+{
+  "name": "skill-sync",
+  "version": "1.0.0",
+  "description": "Synchronize custom AI agent skills and rules across Claude CLI and Cursor. Single source of truth in ~/.claude/skills/ and ~/.claude/rules/. macOS and Linux only.",
+  "main": "SKILL.md",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/weijia-89/skill-sync.git"
+  },
+  "keywords": [
+    "skill",
+    "claude",
+    "agent",
+    "sync",
+    "cursor",
+    "automation",
+    "shell-script"
+  ],
+  "author": "Wei Jia",
+  "bugs": {
+    "url": "https://github.com/weijia-89/skill-sync/issues"
+  },
+  "homepage": "https://github.com/weijia-89/skill-sync#readme",
+  "license": "MIT"
+}
