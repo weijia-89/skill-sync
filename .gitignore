@@ -25,5 +25,10 @@ yarn.lock
 # Git
 .git/
 
+# Local-only drafts and overrides
+localonly/
+PR_DRAFT.md
+extra-paths
+
 # CI/CD
 .github/workflows/*.log

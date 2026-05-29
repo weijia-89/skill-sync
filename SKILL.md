@@ -8,7 +8,17 @@ Security policy: [SECURITY.md](SECURITY.md).
 
 # Skill & Rule Sync
 
-Run `skill-sync` to sync skills/rules between Claude (`~/.claude/skills/`, `~/.claude/rules/`) and Cursor (`~/.cursor/rules/`). Optional: session-start hook runs it automatically.
+Run `skill-sync` to sync skills/rules between Claude (`~/.claude/skills/`, `~/.claude/rules/`) and Cursor (`~/.cursor/rules/` plus full trees under `~/.cursor/skills/`). **Keep both IDEs on the same content:** edit global rules as `~/.claude/rules/{name}.md`, then run `skill-sync` (or rely on hooks below). Cursor-only `.mdc` files without a Claude source are imported into `~/.claude/rules/` on the next run.
+
+**Hooks (recommended):** **Claude Code** — `~/.claude/config.json` → `"hooks": { "session-start": "~/.claude/hooks/session-start" }` and a `session-start` script that invokes `skill-sync`. **Cursor** — `~/.cursor/settings.json` → `"hooks": { "onSessionStart": "skill-sync" }` with `skill-sync` on `PATH`. After changing rules/skills, either reopen the IDE or run `skill-sync` once.
+
+**Dev pull (default on):** each run overlays matching repos from `SKILL_SYNC_DEV_ROOTS` (default `$HOME/Projects`) into existing `~/.claude/skills/<name>/` folders when `<repo>/SKILL.md` exists. Use a colon list to add paths, e.g. `$HOME/Projects:$HOME/projects`. Folder renames: edit `~/.claude/skills/skill-sync/dev-skill-map` (`vibe-check:vibe-detect`). New slots: set `SKILL_SYNC_DEV_CREATE=1` once. Disable dev pull: `SKILL_SYNC_DEV_PULL=0`.
+
+**Nested skills (deeper than maxdepth=1):** the roots scan only sees top-level dirs under each `SKILL_SYNC_DEV_ROOTS` entry. For skills nested deeper (e.g. `toren/corpovoice.skill/`), add their absolute paths via `SKILL_SYNC_EXTRA_SKILL_PATHS` (colon-separated env var) or the config file `~/.claude/skills/skill-sync/extra-paths` (one absolute path per line, `#` comments OK). Each path is treated as a single candidate and runs through the same validation pipeline. Folder-to-installed-name renames still go through `dev-skill-map` (e.g. `corpovoice.skill:corpovoice`).
+
+**Non-interactive conflicts:** defaults to keeping Claude (`SKILL_SYNC_NONINTERACTIVE_CONFLICT=claude`). Use `cursor` or `skip` if you need different automation.
+
+**Cursor skill mirror (default on):** rsync each `~/.claude/skills/<name>/` tree to `~/.cursor/skills/<name>/` (excluding junk dirs). Disable: `SKILL_SYNC_MIRROR_CURSOR_SKILLS=0`.
 
 **Platform:** macOS and Linux only.
 
@@ -16,9 +26,11 @@ Run `skill-sync` to sync skills/rules between Claude (`~/.claude/skills/`, `~/.c
 
 | Direction | Flow |
 |-----------|------|
+| Projects → Claude | `SKILL_SYNC_DEV_ROOTS/*/` with `SKILL.md` → overlay `~/.claude/skills/<name>/` (see `dev-skill-map`) |
 | Claude → Cursor | `~/.claude/skills/*/SKILL.md` + `~/.claude/rules/*.md` → `~/.cursor/rules/*.mdc` |
+| Claude → Cursor (full) | `~/.claude/skills/<name>/` → `~/.cursor/skills/<name>/` (mirror) |
 | Cursor → Claude | Cursor-only `.mdc` → `~/.claude/rules/` |
-| Conflict | Same basename, different bytes → interactive prompt (mtime + line count); non-interactive → skip + log |
+| Conflict | Interactive: prompt. Non-interactive: `SKILL_SYNC_NONINTERACTIVE_CONFLICT` (default `claude`) |
 
 ## Layout
 
@@ -30,6 +42,7 @@ Run `skill-sync` to sync skills/rules between Claude (`~/.claude/skills/`, `~/.c
 
 ~/.cursor/
 ├── rules/*.mdc
+├── skills/{name}/   # full mirror of ~/.claude/skills/{name}/
 └── projects/{name}-rules.mdc   # from CLAUDE.md ## Rules
 ```
 
@@ -87,7 +100,8 @@ Project rules: add `## Rules` to a project `CLAUDE.md` → `~/.cursor/projects/{
 | Stale rule warning | Delete one side; rerun |
 | SKILL.md is symlink | Skipped + warning |
 | Empty `## Rules` | Skipped |
-| Non-interactive conflict | Auto-skip + report |
+| Non-interactive conflict | Default `claude` wins; set `SKILL_SYNC_NONINTERACTIVE_CONFLICT=skip` to block |
+| Dev skill not updating | Folder name must match `~/.claude/skills/<name>/` or add `dev-skill-map` line |
 | Cursor `.mdc` with no Claude source | Import path above |
 | `.backup` files | Purged after 7 days |
 | Cloud-only Cursor rule | Manual copy to `~/.claude/rules/` |

@@ -8,8 +8,9 @@ SKILLS_DIR="$HOME/.claude/skills"
 RULES_DIR="$HOME/.claude/rules"
 CURSOR_RULES_DIR="$HOME/.cursor/rules"
 CURSOR_PROJECTS_DIR="$HOME/.cursor/projects"
+CURSOR_SKILLS_DIR="${CURSOR_SKILLS_DIR:-$HOME/.cursor/skills}"
 
-mkdir -p "$CURSOR_RULES_DIR" "$CURSOR_PROJECTS_DIR" "$RULES_DIR"
+mkdir -p "$CURSOR_RULES_DIR" "$CURSOR_PROJECTS_DIR" "$CURSOR_SKILLS_DIR" "$RULES_DIR"
 
 # Pattern for detecting potential credentials in skill/rule files before syncing
 _CRED_PAT='(api_key|apikey|secret|password|token|bearer|auth)\s*[=:]\s*["\x27]?[A-Za-z0-9+/]{16,}'
@@ -89,8 +90,138 @@ _sync_to_cursor() {
     echo "  OK: $ok_label"
 }
 
+# Map project folder basename → ~/.claude/skills/<name> via dev-skill-map (optional).
+_dev_skill_target_name() {
+    local folder="$1" map_file="$2" line left right
+    [[ -f "$map_file" ]] || { echo "$folder"; return 0; }
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" =~ ^[[:space:]]*# ]] && continue
+        [[ -z "${line//[[:space:]]/}" ]] && continue
+        [[ "$line" != *:* ]] && continue
+        left="${line%%:*}"
+        right="${line#*:}"
+        left="${left%"${left##*[![:space:]]}"}"
+        left="${left#"${left%%[![:space:]]*}"}"
+        right="${right%"${right##*[![:space:]]}"}"
+        right="${right#"${right%%[![:space:]]*}"}"
+        [[ "$left" == "$folder" ]] && { echo "$right"; return 0; }
+    done < "$map_file"
+    echo "$folder"
+}
+
+# Process one candidate dev skill directory: validate, rsync into ~/.claude/skills/<target>/.
+# Returns 0 if synced, 1 if skipped/blocked. Prints status.
+_pull_dev_skill_candidate() {
+    local cand="$1" map_file="$2" create="$3"
+    local base target
+    [[ -d "$cand" ]] || return 1
+    base=$(basename "$cand")
+    [[ -f "$cand/SKILL.md" ]] || return 1
+    if [[ -L "$cand/SKILL.md" ]]; then
+        echo "  SKIPPED (dev pull): $base -- SKILL.md is a symlink"
+        return 1
+    fi
+    if ! grep -q "^name:" "$cand/SKILL.md" 2>/dev/null; then
+        echo "  SKIPPED (dev pull): $base -- missing name: frontmatter"
+        return 1
+    fi
+    if grep -qiE "$_CRED_PAT" "$cand/SKILL.md" 2>/dev/null; then
+        echo "  BLOCKED (dev pull): $base -- possible credential in SKILL.md"
+        return 1
+    fi
+
+    target=$(_dev_skill_target_name "$base" "$map_file")
+    if [[ ! -d "$SKILLS_DIR/$target" && "$create" != "1" ]]; then
+        echo "  SKIPPED (dev pull): $base → $target (no ~/.claude/skills/$target; set SKILL_SYNC_DEV_CREATE=1 to create)"
+        return 1
+    fi
+    mkdir -p "$SKILLS_DIR/$target"
+    rsync -a \
+        --exclude __pycache__/ \
+        --exclude .git/ \
+        --exclude .DS_Store \
+        --exclude '*.pyc' \
+        --exclude .venv/ \
+        --exclude node_modules/ \
+        "$cand/" "$SKILLS_DIR/$target/"
+    echo "  OK (dev pull): $cand/ → ~/.claude/skills/$target/"
+    return 0
+}
+
+# Pull skill repos from dev trees into ~/.claude/skills/<name>/ (rsync overlay).
+# Inputs:
+#   SKILL_SYNC_DEV_ROOTS         : colon-separated roots scanned at maxdepth=1 (default $HOME/Projects)
+#   SKILL_SYNC_EXTRA_SKILL_PATHS : colon-separated absolute paths to specific nested skill dirs
+#   SKILL_SYNC_EXTRA_PATHS_FILE  : config file with one absolute path per line (# comments OK)
+#                                  default: $SKILLS_DIR/skill-sync/extra-paths
+#   SKILL_SYNC_DEV_CREATE        : if 1, create ~/.claude/skills/<target>/ when missing
+_pull_dev_skills_into_claude() {
+    local map_file="${SKILL_SYNC_DEV_MAP_FILE:-$SKILLS_DIR/skill-sync/dev-skill-map}"
+    local roots_raw="${SKILL_SYNC_DEV_ROOTS:-$HOME/Projects}"
+    local create="${SKILL_SYNC_DEV_CREATE:-0}"
+    local extra_raw="${SKILL_SYNC_EXTRA_SKILL_PATHS:-}"
+    local extra_file="${SKILL_SYNC_EXTRA_PATHS_FILE:-$SKILLS_DIR/skill-sync/extra-paths}"
+    local pulled=0 skipped=0
+
+    # (a) Top-level dirs under each root (legacy behaviour)
+    IFS=':' read -ra _dev_roots <<< "$roots_raw"
+    for _root in "${_dev_roots[@]}"; do
+        [[ -n "${_root// }" ]] || continue
+        [[ -d "$_root" ]] || continue
+        while IFS= read -r -d '' cand; do
+            if _pull_dev_skill_candidate "$cand" "$map_file" "$create"; then
+                pulled=$(( pulled + 1 ))
+            else
+                skipped=$(( skipped + 1 ))
+            fi
+        done < <(find "$_root" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null)
+    done
+
+    # (b) Explicit nested skill paths (env var + config file)
+    local -a _extra=()
+    if [[ -n "$extra_raw" ]]; then
+        local _e
+        IFS=':' read -ra _e <<< "$extra_raw"
+        _extra+=("${_e[@]}")
+    fi
+    if [[ -f "$extra_file" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            [[ "$line" =~ ^[[:space:]]*# ]] && continue
+            [[ -z "${line//[[:space:]]/}" ]] && continue
+            _extra+=("$line")
+        done < "$extra_file"
+    fi
+    for _cand in "${_extra[@]}"; do
+        [[ -n "${_cand// }" ]] || continue
+        if [[ ! -d "$_cand" ]]; then
+            echo "  SKIPPED (extra path): $_cand -- not a directory"
+            skipped=$(( skipped + 1 ))
+            continue
+        fi
+        if _pull_dev_skill_candidate "$_cand" "$map_file" "$create"; then
+            pulled=$(( pulled + 1 ))
+        else
+            skipped=$(( skipped + 1 ))
+        fi
+    done
+
+    echo "  Done. Dev pull: $pulled updated, $skipped skipped."
+}
+
 echo "[skill-sync] Syncing Skills & Rules (bi-directional)"
 echo ""
+
+# ─────────────────────────────────────────────────────────────────────
+# Phase 0: Dev skill repos → ~/.claude/skills/
+# ─────────────────────────────────────────────────────────────────────
+if [[ "${SKILL_SYNC_DEV_PULL:-1}" == "1" ]]; then
+    echo "- Dev skills (Projects → ~/.claude/skills)"
+    _pull_dev_skills_into_claude
+    echo ""
+else
+    echo "- Dev skills pull disabled (SKILL_SYNC_DEV_PULL=0)"
+    echo ""
+fi
 
 # ─────────────────────────────────────────────────────────────────────
 # Phase 1: Conflict Detection
@@ -111,8 +242,17 @@ _check_conflict() {
         _set_resolution "$name" "$resolution"
         echo "  -> $name: keeping $resolution"
     else
-        echo "  CONFLICT (non-interactive): $name -- run skill-sync manually to resolve"
-        _set_resolution "$name" "skip"
+        local ni="${SKILL_SYNC_NONINTERACTIVE_CONFLICT:-claude}"
+        case "$ni" in
+            claude|cursor)
+                echo "  CONFLICT (non-interactive): $name → $ni (set SKILL_SYNC_NONINTERACTIVE_CONFLICT=skip to block)"
+                _set_resolution "$name" "$ni"
+                ;;
+            *)
+                echo "  CONFLICT (non-interactive): $name -- run skill-sync manually to resolve (or SKILL_SYNC_NONINTERACTIVE_CONFLICT=claude|cursor)"
+                _set_resolution "$name" "skip"
+                ;;
+        esac
     fi
 }
 
@@ -153,6 +293,23 @@ for mdc_file in "$CURSOR_RULES_DIR"/*.mdc; do
     fi
 done
 
+# Apply "keep claude" resolutions (non-interactive default path)
+for mdc_file in "$CURSOR_RULES_DIR"/*.mdc; do
+    [[ -f "$mdc_file" ]] || continue
+    name=$(basename "$mdc_file" .mdc)
+    [[ "$(_get_resolution "$name")" == "claude" ]] || continue
+
+    if [[ -d "$SKILLS_DIR/$name" && -f "$SKILLS_DIR/$name/SKILL.md" && ! -L "$SKILLS_DIR/$name/SKILL.md" ]]; then
+        cp "$SKILLS_DIR/$name/SKILL.md" "$mdc_file"
+        chmod 644 "$mdc_file"
+        echo "  RESOLVED: $name -- Claude skill saved to Cursor rule"
+    elif [[ -f "$RULES_DIR/$name.md" ]]; then
+        cp "$RULES_DIR/$name.md" "$mdc_file"
+        chmod 644 "$mdc_file"
+        echo "  RESOLVED: $name -- Claude rule saved to Cursor rule"
+    fi
+done
+
 # ─────────────────────────────────────────────────────────────────────
 # Phase 2: Claude → Cursor (Skills)
 # ─────────────────────────────────────────────────────────────────────
@@ -170,6 +327,40 @@ done
 
 echo "  Done. $synced_skills skill(s) synced."
 echo ""
+
+# ─────────────────────────────────────────────────────────────────────
+# Phase 2b: Full skill trees → ~/.cursor/skills/
+# ─────────────────────────────────────────────────────────────────────
+if [[ "${SKILL_SYNC_MIRROR_CURSOR_SKILLS:-1}" == "1" ]]; then
+    echo "- Mirroring skill directories (Claude → ~/.cursor/skills)"
+    mirrored=0
+    for skill_dir in "$SKILLS_DIR"/*/; do
+        [[ -d "$skill_dir" ]] || continue
+        skill_name=$(basename "$skill_dir")
+        [[ -f "$skill_dir/SKILL.md" ]] || continue
+        if [[ -L "$skill_dir/SKILL.md" ]]; then
+            echo "  SKIPPED (mirror): $skill_name -- SKILL.md is a symlink"
+            continue
+        fi
+        mkdir -p "$CURSOR_SKILLS_DIR/$skill_name"
+        rsync -a \
+            --delete \
+            --exclude __pycache__/ \
+            --exclude .git/ \
+            --exclude .DS_Store \
+            --exclude '*.pyc' \
+            --exclude .venv/ \
+            --exclude node_modules/ \
+            "$skill_dir" "$CURSOR_SKILLS_DIR/$skill_name"
+        echo "  OK (mirror): $skill_name"
+        mirrored=$(( mirrored + 1 ))
+    done
+    echo "  Done. $mirrored skill tree(s) mirrored."
+    echo ""
+else
+    echo "- Cursor skills mirror disabled (SKILL_SYNC_MIRROR_CURSOR_SKILLS=0)"
+    echo ""
+fi
 
 # ─────────────────────────────────────────────────────────────────────
 # Phase 3: Claude → Cursor (Rules)
@@ -268,7 +459,8 @@ while IFS= read -r claude_md; do
         echo "description: Project-specific rules for $project_name"
         echo "---"
         echo ""
-        sed -n '/^## Rules/,/^##/{/^## Rules/d; /^##/!p}' "$claude_md"
+        # BSD sed rejects /^##/!p inside { }; use awk for portable ## Rules → next ## section extract
+        awk '/^## Rules$/ { inrules=1; next } inrules && /^## / { exit } inrules { print }' "$claude_md"
     } > "$_tmp"
 
     if [[ -s "$_tmp" && $(wc -l < "$_tmp") -gt 5 ]]; then

@@ -1,0 +1,13 @@
+# Optional: map a project folder name (under SKILL_SYNC_DEV_ROOTS) to the
+# installed skill directory under ~/.claude/skills/<name>/.
+#
+# Format (one mapping per line):
+#   <project-folder>:<installed-skill-name>
+#
+# Example: repo directory is "vibe-check" but Cursor/Claude use ~/.claude/skills/vibe-detect/
+vibe-check:vibe-detect
+# Minimal dev skill tree (avoid rsyncing full dsb-gumshoe repo into ~/.claude/skills)
+dsb-gumshoe-skill:dsb-gumshoe
+# Nested skill at toren/corpovoice.skill (added via extra-paths file)
+corpovoice.skill:corpovoice
+piranesi.skill:piranesi
